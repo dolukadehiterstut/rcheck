@@ -1,0 +1,9 @@
+{
+  "name": "unresolved-npm",
+  "version": "1.0.0",
+  "dependencies": {
+    "git-only": "git+https://github.com/example/git-only.git",
+    "local-link": "file:../local-link",
+    "missing-range": "^1.2.3"
+  }
+}

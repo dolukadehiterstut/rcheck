@@ -1,0 +1,8 @@
+{
+  "name": "reachability-npm",
+  "version": "1.0.0",
+  "dependencies": {
+    "debug": "^4.3.4",
+    "lodash": "^4.17.21"
+  }
+}

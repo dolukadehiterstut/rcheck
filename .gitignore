@@ -1,0 +1,5 @@
+/target/
+/rcheck-report.*
+/rcheck-graph.*
+.DS_Store
+*.tmp

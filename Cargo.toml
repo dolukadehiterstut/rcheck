@@ -1,0 +1,56 @@
+[package]
+name = "rcheck"
+version = "0.3.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Rust-based cross-ecosystem dependency analyzer and vulnerability scanner"
+license = "MIT"
+repository = "https://github.com/rcheck/rcheck"
+keywords = ["security", "dependencies", "vulnerability", "osv", "supply-chain"]
+categories = ["command-line-utilities", "development-tools"]
+
+[lib]
+name = "rcheck"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rcheck"
+path = "src/main.rs"
+
+[dependencies]
+async-trait = "0.1"
+blake3 = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive"] }
+colored = "2"
+comfy-table = "7"
+cvss = "3"
+directories = "5"
+futures = "0.3"
+html-escape = "0.2"
+pep440_rs = "0.7"
+pep508_rs = "0.9"
+percent-encoding = "2"
+petgraph = "0.6"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+walkdir = "2"
+
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
