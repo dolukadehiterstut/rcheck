@@ -31,7 +31,7 @@ html-escape = "0.2"
 pep440_rs = "0.7"
 pep508_rs = "0.9"
 percent-encoding = "2"
-petgraph = "0.6"
+petgraph = "0.8"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
 semver = "1"
