@@ -777,13 +777,15 @@ async fn npm_workspaces_are_scanned_without_registry_access() {
         .project
         .workspaces
         .iter()
-        .any(|path| path.ends_with("packages/app")));
+        .any(|path| std::path::Path::new(path)
+            .ends_with(std::path::Path::new("packages").join("app"))));
     assert!(outcome
         .graph
         .project
         .workspaces
         .iter()
-        .any(|path| path.ends_with("packages/local-lib")));
+        .any(|path| std::path::Path::new(path)
+            .ends_with(std::path::Path::new("packages").join("local-lib"))));
     assert!(!outcome
         .graph
         .unresolved
