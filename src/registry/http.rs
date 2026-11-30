@@ -67,12 +67,27 @@ pub struct ReqwestHttpClient {
 }
 
 impl ReqwestHttpClient {
-    /// Build a client with timeouts and a bounded redirect policy.
+    /// Build a client with timeouts and a redirect policy that never leaves the
+    /// original HTTPS origin. This prevents a compromised or misconfigured
+    /// registry endpoint from redirecting the scanner to plaintext HTTP,
+    /// localhost, link-local addresses or another host.
     pub fn new(timeout: Duration) -> Result<Self, HttpError> {
         let client = reqwest::Client::builder()
             .timeout(timeout)
             .connect_timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::limited(5))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 {
+                    return attempt.error("redirect limit exceeded");
+                }
+                let Some(initial) = attempt.previous().first() else {
+                    return attempt.error("redirect has no original request URL");
+                };
+                if is_safe_redirect(initial, attempt.url()) {
+                    attempt.follow()
+                } else {
+                    attempt.error("redirect target is not the original HTTPS origin")
+                }
+            }))
             .user_agent(format!("rcheck/{}", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|error| {
@@ -86,7 +101,8 @@ impl ReqwestHttpClient {
         max_bytes: usize,
     ) -> Result<Vec<u8>, HttpError> {
         if let Some(length) = response.content_length() {
-            if length as usize > max_bytes {
+            let length = usize::try_from(length).unwrap_or(usize::MAX);
+            if length > max_bytes {
                 return Err(HttpError::permanent(format!(
                     "response size {length} exceeds limit of {max_bytes} bytes"
                 )));
@@ -96,7 +112,10 @@ impl ReqwestHttpClient {
         while let Some(chunk) = response.chunk().await.map_err(|error| {
             HttpError::transient(format!("failed to read response body: {error}"))
         })? {
-            if body.len() + chunk.len() > max_bytes {
+            let new_len = body.len().checked_add(chunk.len()).ok_or_else(|| {
+                HttpError::permanent(format!("response exceeded limit of {max_bytes} bytes"))
+            })?;
+            if new_len > max_bytes {
                 return Err(HttpError::permanent(format!(
                     "response exceeded limit of {max_bytes} bytes"
                 )));
@@ -335,6 +354,28 @@ impl HttpClient for CoalescingHttpClient {
     }
 }
 
+/// Whether a redirect may be followed without weakening transport or network
+/// boundary guarantees.
+///
+/// Only HTTPS URLs on the exact same host and effective port as the original
+/// request are accepted. Credentials in redirect URLs are rejected.
+fn is_safe_redirect(initial: &reqwest::Url, next: &reqwest::Url) -> bool {
+    if initial.scheme() != "https" || next.scheme() != "https" {
+        return false;
+    }
+    if !next.username().is_empty() || next.password().is_some() {
+        return false;
+    }
+    let Some(initial_host) = initial.host_str() else {
+        return false;
+    };
+    let Some(next_host) = next.host_str() else {
+        return false;
+    };
+    initial_host.eq_ignore_ascii_case(next_host)
+        && initial.port_or_known_default() == next.port_or_known_default()
+}
+
 fn classify_reqwest_error(error: reqwest::Error, url: &str) -> HttpError {
     let retryable = error.is_timeout() || error.is_connect() || error.is_request();
     HttpError {
@@ -378,6 +419,26 @@ mod tests {
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+
+    #[test]
+    fn redirects_stay_on_the_original_https_origin() {
+        let initial = reqwest::Url::parse("https://registry.example.test/api").unwrap();
+        let same_origin = reqwest::Url::parse("https://registry.example.test/redirected").unwrap();
+        let other_host = reqwest::Url::parse("https://evil.example.test/steal").unwrap();
+        let plaintext = reqwest::Url::parse("http://registry.example.test/api").unwrap();
+        let localhost = reqwest::Url::parse("https://127.0.0.1/admin").unwrap();
+        let credentials =
+            reqwest::Url::parse("https://user:pass@registry.example.test/api").unwrap();
+        let other_port = reqwest::Url::parse("https://registry.example.test:8443/api").unwrap();
+
+        assert!(is_safe_redirect(&initial, &same_origin));
+        assert!(!is_safe_redirect(&initial, &other_host));
+        assert!(!is_safe_redirect(&initial, &plaintext));
+        assert!(!is_safe_redirect(&initial, &localhost));
+        assert!(!is_safe_redirect(&initial, &credentials));
+        assert!(!is_safe_redirect(&initial, &other_port));
+        assert!(!is_safe_redirect(&plaintext, &same_origin));
+    }
 
     #[tokio::test]
     async fn retries_transient_failures() {

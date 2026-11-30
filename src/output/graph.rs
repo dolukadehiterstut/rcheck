@@ -16,6 +16,10 @@ use crate::core::graph::DependencyGraph;
 use crate::core::package::{Ecosystem, Severity, VulnerabilityCheckStatus};
 use crate::vulnerability::models::MatchConfidence;
 
+/// Version of the exported graph payload. Additive changes keep this stable;
+/// removing or changing field semantics requires a new version.
+pub const GRAPH_SCHEMA_VERSION: &str = "1.0";
+
 /// Vulnerability/check status displayed or filtered in graph exports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphStatusFilter {
@@ -102,6 +106,7 @@ struct GraphEdge {
 
 #[derive(Debug, Serialize)]
 struct GraphPayload {
+    schema_version: &'static str,
     nodes: Vec<GraphNode>,
     edges: Vec<GraphEdge>,
     vulnerable: Vec<usize>,
@@ -283,6 +288,7 @@ fn build_payload(graph: &DependencyGraph, filters: &GraphFilterOptions) -> Graph
         });
     }
     GraphPayload {
+        schema_version: GRAPH_SCHEMA_VERSION,
         nodes,
         edges,
         vulnerable: vulnerable_nodes.into_iter().collect(),
@@ -463,7 +469,11 @@ text {{ font-size: 10px; fill: #e6edf3; pointer-events: none; }}
     if (reach && n.reachability !== reach) return false;
     if (document.getElementById('hideClean').checked && n.check_status === 'clean' && !n.uncertain && !n.vulnerable) return false;
     if (eco && n.ecosystem !== eco) return false;
-    if (sev && (sev === 'none' ? n.severity !== 'none' && n.vulnerable : n.severity !== sev)) return false;
+    if (sev === 'none') {{
+      if (n.vulnerable || n.severity !== 'none') return false;
+    }} else if (sev && n.severity !== sev) {{
+      return false;
+    }}
     if (dep === 'direct' && !n.direct) return false;
     if (dep === 'transitive' && n.direct) return false;
     if (document.getElementById('vulnerableOnly').checked && !n.vulnerable) return false;

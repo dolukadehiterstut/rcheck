@@ -128,7 +128,17 @@ pub fn render_scan(outcome: &ScanOutcome, options: &TerminalOptions) -> String {
         }
     } else if outcome.vulnerability_stats.is_some() {
         let _ = writeln!(out);
-        let _ = writeln!(out, "{}", "No known vulnerabilities found.".green());
+        if outcome.graph.is_incomplete() {
+            let _ = writeln!(
+                out,
+                "{}",
+                "No known vulnerabilities found in completed checks; the scan is incomplete and is not a clean result."
+                    .yellow()
+                    .bold()
+            );
+        } else {
+            let _ = writeln!(out, "{}", "No known vulnerabilities found.".green());
+        }
     }
 
     if !outcome.graph.unresolved.is_empty() {
@@ -211,7 +221,17 @@ pub fn render_audit(outcome: &ScanOutcome, options: &TerminalOptions) -> String 
         risk_label(outcome)
     );
     if findings.is_empty() {
-        let _ = writeln!(out, "{}", "No known vulnerabilities found.".green());
+        if outcome.graph.is_incomplete() {
+            let _ = writeln!(
+                out,
+                "{}",
+                "No known vulnerabilities found in completed checks; the scan is incomplete and is not a clean result."
+                    .yellow()
+                    .bold()
+            );
+        } else {
+            let _ = writeln!(out, "{}", "No known vulnerabilities found.".green());
+        }
     } else {
         out.push_str(&findings_table(outcome, options.max_findings));
         if findings.len() > options.max_findings {
@@ -250,7 +270,11 @@ pub fn render_check(outcome: &ScanOutcome, options: &TerminalOptions) -> String 
         risk_label(outcome)
     );
     if findings.is_empty() {
-        line.push_str(", no known vulnerabilities");
+        line.push_str(if outcome.graph.is_incomplete() {
+            ", no known vulnerabilities in completed checks (incomplete scan)"
+        } else {
+            ", no known vulnerabilities"
+        });
     } else {
         let severity = &outcome.stats.severity;
         line.push_str(&format!(

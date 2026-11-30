@@ -460,7 +460,7 @@ async fn reports_are_renderable_and_self_contained() {
 
     let json_text = json_report::render(&data).expect("JSON rendering");
     let json_value: Value = serde_json::from_str(&json_text).expect("valid JSON report");
-    assert_eq!(json_value["schema_version"], "1.2");
+    assert_eq!(json_value["schema_version"], "1.3");
     assert_eq!(json_value["packages"].as_array().unwrap().len(), 2);
     // Report edges include the synthetic root edge in addition to package edges.
     assert_eq!(json_value["edges"].as_array().unwrap().len(), 2);

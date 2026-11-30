@@ -116,6 +116,13 @@ pub fn render(data: &ReportData) -> serde_json::Result<String> {
             properties["priority_rationale"] = json!(priority.rationale);
             if let Some(reachability) = priority.reachability {
                 properties["reachability"] = json!(reachability.as_str());
+                if let Some(assessment) = data
+                    .reachability
+                    .as_ref()
+                    .and_then(|analysis| analysis.packages.get(&finding.package_id))
+                {
+                    properties["reachability_confidence"] = json!(assessment.confidence.as_str());
+                }
             }
         }
         results.push(json!({

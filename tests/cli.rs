@@ -28,7 +28,7 @@ fn scan_json_reports_the_locked_graph() {
     let assert = command.assert().success();
     let stdout = String::from_utf8(assert.get_output().stdout.clone()).expect("UTF-8 output");
     let report: Value = serde_json::from_str(&stdout).expect("valid JSON report");
-    assert_eq!(report["schema_version"], "1.2");
+    assert_eq!(report["schema_version"], "1.3");
     assert_eq!(report["packages"].as_array().unwrap().len(), 2);
     assert_eq!(report["summary"]["total_packages"], 2);
     assert_eq!(report["completeness"]["complete"], true);
@@ -108,7 +108,7 @@ fn json_flag_forces_json_report_format() {
     let assert = command.assert().success();
     let stdout = String::from_utf8(assert.get_output().stdout.clone()).expect("UTF-8 output");
     let report: Value = serde_json::from_str(&stdout).expect("valid JSON report");
-    assert_eq!(report["schema_version"], "1.2");
+    assert_eq!(report["schema_version"], "1.3");
 }
 
 #[test]
@@ -461,7 +461,7 @@ fn scan_json_includes_v0_2_report_sections() {
     let assert = command.assert().success();
     let stdout = String::from_utf8(assert.get_output().stdout.clone()).expect("UTF-8 output");
     let report: Value = serde_json::from_str(&stdout).expect("valid JSON report");
-    assert_eq!(report["schema_version"], "1.2");
+    assert_eq!(report["schema_version"], "1.3");
     assert!(report["resolution_summary"]["lockfile_resolved"] == 2);
     assert_eq!(report["classification_summary"]["direct"], 1);
     assert_eq!(report["classification_summary"]["transitive"], 1);

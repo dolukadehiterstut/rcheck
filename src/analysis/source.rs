@@ -268,12 +268,19 @@ fn python_imports_in(source: &str) -> BTreeSet<String> {
 fn python_import_details_in(source: &str) -> BTreeMap<String, ImportKind> {
     static IMPORT_RE: OnceLock<Regex> = OnceLock::new();
     static FROM_RE: OnceLock<Regex> = OnceLock::new();
+    static DYNAMIC_RE: OnceLock<Regex> = OnceLock::new();
     let import_re = IMPORT_RE.get_or_init(|| {
         Regex::new(r"(?m)^\s*import\s+([^\n#;]+)").expect("valid python import regex")
     });
     let from_re = FROM_RE.get_or_init(|| {
-        Regex::new(r"(?m)^\s*from\s+(\.*[A-Za-z_][A-Za-z0-9_.]*)\s+import\b")
+        Regex::new(r"(?m)^\s*from\s+(\.*[A-Za-z_][A-Za-z0-9_.]*|\.+)\s+import\b")
             .expect("valid python from-import regex")
+    });
+    let dynamic_re = DYNAMIC_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?:importlib\s*\.\s*import_module|__import__)\s*\(\s*(?:'([A-Za-z_][A-Za-z0-9_.]*)'|"([A-Za-z_][A-Za-z0-9_.]*)")\s*\)"#,
+        )
+        .expect("valid python dynamic-import regex")
     });
     let mut modules = BTreeMap::new();
     for captures in import_re.captures_iter(source) {
@@ -304,19 +311,29 @@ fn python_import_details_in(source: &str) -> BTreeMap<String, ImportKind> {
             } else {
                 ImportKind::FromImport
             };
+            let dots = raw.chars().take_while(|c| *c == '.').collect::<String>();
             let name = raw
                 .trim_start_matches('.')
                 .split('.')
                 .next()
                 .unwrap_or_default();
+            if raw.chars().all(|ch| ch == '.') {
+                // `from . import sibling` has no module component; record the
+                // relative anchor so it is never treated as a third-party
+                // dependency.
+                modules.entry(raw.to_string()).or_insert(kind);
+            } else if is_python_identifier(name) {
+                modules.entry(format!("{dots}{name}")).or_insert(kind);
+            }
+        }
+    }
+    for captures in dynamic_re.captures_iter(source) {
+        if let Some(module) = captures.get(1).or_else(|| captures.get(2)) {
+            let name = module.as_str().split('.').next().unwrap_or_default();
             if is_python_identifier(name) {
                 modules
-                    .entry(format!(
-                        "{}{}",
-                        raw.chars().take_while(|c| *c == '.').collect::<String>(),
-                        name
-                    ))
-                    .or_insert(kind);
+                    .entry(name.to_string())
+                    .or_insert(ImportKind::Dynamic);
             }
         }
     }
@@ -343,6 +360,8 @@ fn js_import_details_in(source: &str) -> BTreeMap<String, ImportKind> {
     static SIDE_EFFECT_RE: OnceLock<Regex> = OnceLock::new();
     static REQUIRE_RE: OnceLock<Regex> = OnceLock::new();
     static DYNAMIC_RE: OnceLock<Regex> = OnceLock::new();
+    static REQUIRE_TEMPLATE_RE: OnceLock<Regex> = OnceLock::new();
+    static DYNAMIC_TEMPLATE_RE: OnceLock<Regex> = OnceLock::new();
     let from_re = FROM_RE.get_or_init(|| {
         Regex::new(
             r#"(?m)(?:^|[^\w$])(?:import|export)\s+(?:type\s+)?[^'";]*?\bfrom\s*['"]([^'"]+)['"]"#,
@@ -358,12 +377,22 @@ fn js_import_details_in(source: &str) -> BTreeMap<String, ImportKind> {
     let dynamic_re = DYNAMIC_RE.get_or_init(|| {
         Regex::new(r#"import\s*\(\s*['"]([^'"]+)['"]\s*\)"#).expect("valid dynamic import regex")
     });
+    // A template literal without interpolation is statically resolvable.
+    // Interpolated specifiers are intentionally ignored rather than guessed.
+    let require_template_re = REQUIRE_TEMPLATE_RE.get_or_init(|| {
+        Regex::new(r#"require\s*\(\s*`([^`$]+)`\s*\)"#).expect("valid template require regex")
+    });
+    let dynamic_template_re = DYNAMIC_TEMPLATE_RE.get_or_init(|| {
+        Regex::new(r#"import\s*\(\s*`([^`$]+)`\s*\)"#).expect("valid template dynamic import regex")
+    });
     let mut modules = BTreeMap::new();
     for (regex, kind) in [
         (from_re, ImportKind::EsModule),
         (side_effect_re, ImportKind::EsModule),
         (require_re, ImportKind::CommonJs),
         (dynamic_re, ImportKind::Dynamic),
+        (require_template_re, ImportKind::CommonJs),
+        (dynamic_template_re, ImportKind::Dynamic),
     ] {
         for captures in regex.captures_iter(source) {
             if let Some(module) = captures.get(1) {
@@ -400,7 +429,7 @@ fn classify_python(
         }
         let normalized_module = normalize_python_name(&module);
         let mapped = python_import_alias(&normalized_module)
-            .map(normalize_python_name)
+            .map(|name| normalize_python_name(&name))
             .unwrap_or_else(|| normalized_module.clone());
         let declared_match = declared
             .contains(&mapped)
@@ -458,7 +487,15 @@ fn classify_npm(
     let mut imported_declared = BTreeSet::new();
     for (specifier, files) in imports {
         let kind = kinds.get(&specifier).copied().unwrap_or_default();
-        if specifier.starts_with('.') || specifier.starts_with('/') {
+        // Relative paths, absolute paths and common TS path-alias prefixes
+        // cannot name a registry package. Node.js `#imports` are local package
+        // imports too. Avoid guessing a package name for arbitrary aliases.
+        if specifier.starts_with('.')
+            || specifier.starts_with('/')
+            || specifier.starts_with("@/")
+            || specifier.starts_with("~/")
+            || specifier.starts_with('#')
+        {
             result.local_modules.push(specifier.clone());
             result.imports.push(ImportFinding {
                 module: specifier,
@@ -523,34 +560,72 @@ fn npm_package_from_specifier(specifier: &str) -> String {
     }
 }
 
-fn python_import_alias(module: &str) -> Option<&'static str> {
-    Some(match module {
-        "pil" => "pillow",
-        "cv2" => "opencv-python",
-        "sklearn" => "scikit-learn",
-        "yaml" => "pyyaml",
-        "bs4" => "beautifulsoup4",
-        "jwt" => "pyjwt",
-        "dotenv" => "python-dotenv",
-        "dateutil" => "python-dateutil",
-        "openssl" => "pyopenssl",
-        "crypto" => "pycryptodome",
-        "serial" => "pyserial",
-        "usb" => "pyusb",
-        "magic" => "python-magic",
-        "docx" => "python-docx",
-        "pptx" => "python-pptx",
-        "fitz" => "pymupdf",
-        "google" => "protobuf",
-        "attr" => "attrs",
-        "git" => "gitpython",
-        "psycopg2" => "psycopg2-binary",
-        "mysql" => "mysqlclient",
-        "zmq" => "pyzmq",
-        "Crypto" => "pycryptodome",
-        "OpenSSL" => "pyopenssl",
-        _ => return None,
-    })
+fn python_import_alias(module: &str) -> Option<String> {
+    // Callers pass module paths that may already be PEP 503-normalized, while
+    // the table below uses readable import spelling. Normalize both sides so
+    // the mapping works through `classify_python`, not only when this helper is
+    // called directly in a test.
+    let module = normalize_python_name(module);
+    if let Some(exact) = [
+        ("pil", "pillow"),
+        ("cv2", "opencv-python"),
+        ("skimage", "scikit-image"),
+        ("sklearn", "scikit-learn"),
+        ("yaml", "pyyaml"),
+        ("bs4", "beautifulsoup4"),
+        ("jwt", "pyjwt"),
+        ("jose", "python-jose"),
+        ("dotenv", "python-dotenv"),
+        ("dateutil", "python-dateutil"),
+        ("openssl", "pyopenssl"),
+        ("crypto", "pycryptodome"),
+        ("serial", "pyserial"),
+        ("usb", "pyusb"),
+        ("magic", "python-magic"),
+        ("docx", "python-docx"),
+        ("pptx", "python-pptx"),
+        ("fitz", "pymupdf"),
+        ("attr", "attrs"),
+        ("git", "gitpython"),
+        ("psycopg2", "psycopg2-binary"),
+        ("psycopg", "psycopg"),
+        ("mysql", "mysqlclient"),
+        ("pymysql", "pymysql"),
+        ("zmq", "pyzmq"),
+        ("rest_framework", "djangorestframework"),
+        ("grpc", "grpcio"),
+        ("grpc_status", "grpcio-status"),
+        ("pydantic_core", "pydantic"),
+        ("sentence_transformers", "sentence-transformers"),
+        ("huggingface_hub", "huggingface-hub"),
+        ("google", "protobuf"),
+    ]
+    .into_iter()
+    .find_map(|(candidate, package)| {
+        (normalize_python_name(candidate) == module).then_some(package)
+    }) {
+        return Some(exact.to_string());
+    }
+
+    // Google's namespace packages are especially prone to false
+    // undeclared-dependency reports. Map known subpackages explicitly and
+    // leave unknown subpackages alone rather than guessing.
+    for (prefix, package) in [
+        ("google.protobuf", "protobuf"),
+        ("google.auth", "google-auth"),
+        ("google.oauth2", "google-auth"),
+        ("google.api", "google-api-core"),
+        ("google.cloud.storage", "google-cloud-storage"),
+        ("google.cloud.bigquery", "google-cloud-bigquery"),
+        ("google.cloud.pubsub", "google-cloud-pubsub"),
+        ("google.cloud.secretmanager", "google-cloud-secret-manager"),
+    ] {
+        let prefix = normalize_python_name(prefix);
+        if module == prefix || module.starts_with(&format!("{prefix}-")) {
+            return Some(package.to_string());
+        }
+    }
+    None
 }
 
 fn local_python_module_exists(root: &Path, module: &str) -> bool {
@@ -844,6 +919,97 @@ mod tests {
         assert!(imports.contains("os"));
         assert!(imports.contains("requests"));
         assert!(imports.contains("bs4"));
+    }
+
+    #[test]
+    fn detects_relative_and_literal_dynamic_python_imports() {
+        let source = r#"
+            from . import sibling
+            from ..pkg import helper
+            import importlib
+            importlib.import_module("requests")
+            __import__('flask.app')
+            importlib.import_module(f"dynamic_{name}")
+        "#;
+        let imports = python_import_details_in(source);
+        assert_eq!(imports.get("."), Some(&ImportKind::Relative));
+        assert_eq!(imports.get("..pkg"), Some(&ImportKind::Relative));
+        assert_eq!(imports.get("requests"), Some(&ImportKind::Dynamic));
+        assert_eq!(imports.get("flask"), Some(&ImportKind::Dynamic));
+        assert!(!imports.keys().any(|key| key.contains("dynamic_")));
+    }
+
+    #[test]
+    fn resolves_common_python_module_to_distribution_mappings() {
+        assert_eq!(python_import_alias("pil").as_deref(), Some("pillow"));
+        assert_eq!(
+            python_import_alias("google.cloud.storage").as_deref(),
+            Some("google-cloud-storage")
+        );
+        assert_eq!(
+            python_import_alias("google.protobuf.message").as_deref(),
+            Some("protobuf")
+        );
+        assert_eq!(python_import_alias("unmapped_module"), None);
+    }
+
+    #[test]
+    fn normalized_python_modules_are_classified_through_distribution_aliases() {
+        let dir = tempfile::tempdir().expect("temporary project");
+        let declared = [
+            "djangorestframework",
+            "pydantic",
+            "google-cloud-secret-manager",
+        ]
+        .into_iter()
+        .map(normalize_python_name)
+        .collect::<BTreeSet<_>>();
+        let imports = [
+            ("rest_framework", "rest_framework/api.py"),
+            ("pydantic_core", "core.py"),
+            ("google.cloud.secretmanager", "secrets.py"),
+        ]
+        .into_iter()
+        .map(|(module, file)| {
+            (
+                module.to_string(),
+                [file.to_string()].into_iter().collect::<BTreeSet<_>>(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+        let analysis = classify_python(dir.path(), imports, &BTreeMap::new(), &declared);
+        let by_module = analysis
+            .imports
+            .iter()
+            .map(|finding| (finding.module.as_str(), finding))
+            .collect::<BTreeMap<_, _>>();
+
+        for (module, package) in [
+            ("rest_framework", "djangorestframework"),
+            ("pydantic_core", "pydantic"),
+            ("google.cloud.secretmanager", "google-cloud-secret-manager"),
+        ] {
+            let finding = by_module
+                .get(module)
+                .unwrap_or_else(|| panic!("missing classification for {module}"));
+            assert_eq!(finding.classification, ImportClassification::Declared);
+            assert_eq!(finding.declared_package.as_deref(), Some(package));
+        }
+        assert!(analysis.potentially_undeclared.is_empty());
+    }
+
+    #[test]
+    fn detects_static_js_template_literals_but_not_interpolation() {
+        let source = r#"
+            const a = require(`lodash/fp`);
+            const b = import(`./local.js`);
+            const c = import(`./dynamic-${name}.js`);
+            const d = require(`pkg-${name}`);
+        "#;
+        let imports = js_imports_in(source);
+        assert!(imports.contains("lodash/fp"));
+        assert!(imports.contains("./local.js"));
+        assert!(!imports.iter().any(|specifier| specifier.contains("${")));
     }
 
     #[test]

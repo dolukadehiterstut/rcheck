@@ -4,16 +4,22 @@
 
 | Version | Supported |
 | --- | --- |
-| 0.3.x | Yes |
-| 0.2.x | No — upgrade to 0.3.x |
-| 0.1.x | No — upgrade to 0.3.x |
+| 0.4.x | Yes — current supported release line |
+| 0.3.x | Security fixes only if backported |
+| 0.2.x | No — upgrade to 0.4.x |
+| 0.1.x | No — upgrade to 0.4.x |
 
-Only the latest published 0.3.x release receives security fixes.
+`0.4.x` is the continuously supported line. `0.3.x` receives security fixes only
+when maintainers explicitly backport them; do not assume every 0.4.x fix will
+be released for 0.3.x.
 
 ## Reporting a vulnerability
 
-Please report suspected vulnerabilities privately to **security@rcheck.example** instead of
-opening a public issue. Include:
+Report suspected vulnerabilities privately through GitHub security advisories:
+
+<https://github.com/dolukadehiterstut/rcheck/security/advisories/new>
+
+Do not open a public issue for a suspected vulnerability. Include:
 
 - affected version and platform,
 - a minimal manifest/lockfile or advisory payload that reproduces the problem,
@@ -25,8 +31,9 @@ reproductions.
 
 ## Threat model and safety design
 
-RCheck is a static analyzer. It treats scanned manifests, lockfiles, registry responses and
-OSV responses as untrusted input.
+RCheck is a static analyzer. It treats scanned manifests, lockfiles, source files, registry
+responses and OSV responses as untrusted input. The full trust boundaries and controls are
+documented in [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md).
 
 - **No code execution.** RCheck never installs packages, builds source distributions, or
   runs npm lifecycle scripts. Source import and static reachability analysis only read files
@@ -37,6 +44,10 @@ OSV responses as untrusted input.
   advisories are reported as data and are never fetched. Unmatched `workspace:`, `file:` and
   `link:` specifiers remain unresolved. Optional outdated analysis only queries those same
   registry endpoints.
+- **Same-origin redirects only.** The HTTP client follows at most five redirects and only to
+  the original HTTPS host and effective port. Plaintext HTTP, other hosts, other ports,
+  credentials in redirect URLs, and localhost redirects are rejected with
+  `redirect target is not the original HTTPS origin`.
 - **Bounded resource use.** Responses have maximum byte limits, requests have timeouts,
   retries are capped, concurrency is bounded, and dependency depth/package counts are
   configurable limits. Malformed or oversized input is rejected or recorded as incomplete.
@@ -56,9 +67,14 @@ OSV responses as untrusted input.
 The local cache can be poisoned by anyone with write access to the cache directory. Treat it
 as a performance optimization, not a security boundary. Entries use cache format version 2;
 obsolete and corrupt entries are ignored and removed, and expired entries can be pruned.
-Use `--no-cache` in environments
-where cache integrity cannot be guaranteed, and verify advisories against OSV.dev directly
-for high-impact decisions.
+Reads reject symlinks and non-regular files, and writes refuse symlinked namespace
+directories. Each entry has a hard 96 MiB size cap, above the largest allowed registry
+response, so a corrupt or hostile cache file cannot exhaust memory. Registry entries have a
+24-hour TTL and OSV entries a 6-hour TTL; offline mode deliberately accepts stale entries.
+
+Use `--no-cache` in environments where cache integrity cannot be guaranteed, and verify
+advisories against OSV.dev directly for high-impact decisions. `cache info`, `cache prune`
+and `cache clear` can inspect or remove cached data.
 
 ## Scope notes
 

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -12,6 +13,11 @@ use serde_json::Value;
 /// Cache entry format version. Entries written by older versions are ignored
 /// and removed rather than silently interpreted.
 pub const CACHE_VERSION: u32 = 2;
+
+/// Hard upper bound for one cache entry. This is deliberately above the
+/// largest registry response cap (64 MiB) so a legitimate npm packument still
+/// fits, while a corrupted or hostile cache file cannot exhaust memory.
+pub const MAX_CACHE_ENTRY_BYTES: u64 = 96 * 1024 * 1024;
 
 /// Namespaced JSON cache.
 #[derive(Debug, Clone)]
@@ -147,7 +153,17 @@ impl Cache {
             return None;
         }
         let path = self.path_for(namespace, key);
+        // Do not follow symlinks out of the cache tree, and never read an
+        // unbounded file into memory.
+        let metadata = fs::symlink_metadata(&path).ok()?;
+        if !metadata.file_type().is_file() || metadata.len() > MAX_CACHE_ENTRY_BYTES {
+            return None;
+        }
         let bytes = fs::read(&path).ok()?;
+        if bytes.len() as u64 > MAX_CACHE_ENTRY_BYTES {
+            let _ = fs::remove_file(&path);
+            return None;
+        }
         let Ok(entry) = serde_json::from_slice::<CacheEntry>(&bytes) else {
             let _ = fs::remove_file(&path);
             return None;
@@ -173,6 +189,14 @@ impl Cache {
         let path = self.path_for(namespace, key);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
+            // A symlinked namespace could redirect writes outside the cache
+            // root. Refuse it rather than following the link.
+            let metadata = fs::symlink_metadata(parent)?;
+            if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
+                return Err(std::io::Error::other(
+                    "cache namespace is not a real directory",
+                ));
+            }
         }
         let entry = CacheEntry {
             version: CACHE_VERSION,
@@ -185,7 +209,17 @@ impl Cache {
             std::process::id(),
             Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
-        fs::write(&temp, bytes)?;
+        // create_new avoids following a pre-existing symlink with the
+        // predictable temporary name.
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        if let Err(error) = file.write_all(&bytes) {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
+        drop(file);
         match fs::rename(&temp, &path) {
             Ok(()) => Ok(()),
             Err(error) => {
@@ -245,10 +279,20 @@ impl Cache {
                 continue;
             };
             for file in files.flatten() {
-                if !file.path().is_file() {
+                // file_type() does not follow symlinks. Skip links and other
+                // non-regular entries instead of reading arbitrary files.
+                if !file.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
                     continue;
                 }
-                let bytes = match fs::read(file.path()) {
+                let path = file.path();
+                let too_large = fs::metadata(&path)
+                    .map(|metadata| metadata.len() > MAX_CACHE_ENTRY_BYTES)
+                    .unwrap_or(true);
+                if too_large {
+                    stats.invalid += 1;
+                    continue;
+                }
+                let bytes = match fs::read(&path) {
                     Ok(bytes) => bytes,
                     Err(_) => {
                         stats.invalid += 1;
@@ -286,14 +330,20 @@ impl Cache {
             return Ok(0);
         };
         for namespace_entry in namespaces.flatten() {
-            if !namespace_entry.path().is_dir() {
+            if !namespace_entry
+                .file_type()
+                .map(|kind| kind.is_dir())
+                .unwrap_or(false)
+            {
                 continue;
             }
             let Ok(files) = fs::read_dir(namespace_entry.path()) else {
                 continue;
             };
             for file in files.flatten() {
-                if file.path().is_file() && fs::remove_file(file.path()).is_ok() {
+                if file.file_type().map(|kind| kind.is_file()).unwrap_or(false)
+                    && fs::remove_file(file.path()).is_ok()
+                {
                     removed += 1;
                 }
             }
@@ -321,23 +371,30 @@ impl Cache {
             };
             for file in files.flatten() {
                 let path = file.path();
-                if !path.is_file() {
+                if !file.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
                     continue;
                 }
-                let remove = match fs::read(&path) {
-                    Ok(bytes) => !matches!(
-                        serde_json::from_slice::<CacheEntry>(&bytes),
-                        Ok(entry)
-                            if entry.version == CACHE_VERSION
-                                && entry.fetched_at <= Utc::now()
-                                && (self.offline
-                                    || Utc::now()
-                                        .signed_duration_since(entry.fetched_at)
-                                        .to_std()
-                                        .unwrap_or(Duration::ZERO)
-                                        <= self.ttl_for(&namespace))
-                    ),
-                    Err(_) => true,
+                let too_large = fs::metadata(&path)
+                    .map(|metadata| metadata.len() > MAX_CACHE_ENTRY_BYTES)
+                    .unwrap_or(true);
+                let remove = if too_large {
+                    true
+                } else {
+                    match fs::read(&path) {
+                        Ok(bytes) => !matches!(
+                            serde_json::from_slice::<CacheEntry>(&bytes),
+                            Ok(entry)
+                                if entry.version == CACHE_VERSION
+                                    && entry.fetched_at <= Utc::now()
+                                    && (self.offline
+                                        || Utc::now()
+                                            .signed_duration_since(entry.fetched_at)
+                                            .to_std()
+                                            .unwrap_or(Duration::ZERO)
+                                            <= self.ttl_for(&namespace))
+                        ),
+                        Err(_) => true,
+                    }
                 };
                 if remove && fs::remove_file(&path).is_ok() {
                     removed += 1;
@@ -473,6 +530,83 @@ mod tests {
             .get_json("osv", "old", Duration::ZERO, false)
             .is_some());
         assert_eq!(cache.prune().unwrap(), 1);
+    }
+
+    #[test]
+    fn oversized_cache_entries_are_rejected_without_reading() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = Cache::new(
+            Some(temp.path().to_path_buf()),
+            true,
+            false,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
+        let path = cache.path_for("test", "huge");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(MAX_CACHE_ENTRY_BYTES + 1).unwrap();
+        assert!(cache
+            .get_json("test", "huge", Duration::from_secs(60), false)
+            .is_none());
+        assert_eq!(cache.stats().invalid, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_cache_entries_are_not_read_or_removed() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let cache = Cache::new(
+            Some(temp.path().to_path_buf()),
+            true,
+            false,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
+        let outside = temp.path().join("outside.json");
+        fs::write(
+            &outside,
+            serde_json::to_vec(&json!({
+                "version": CACHE_VERSION,
+                "fetched_at": Utc::now().to_rfc3339(),
+                "data": {"poisoned": true}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let path = cache.path_for("test", "linked");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        symlink(&outside, &path).unwrap();
+
+        assert!(cache
+            .get_json("test", "linked", Duration::from_secs(60), false)
+            .is_none());
+        assert_eq!(cache.stats().entries, 0);
+        assert_eq!(cache.clear().unwrap(), 0);
+        assert!(outside.exists(), "outside file must not be deleted");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_namespace_is_not_written_through() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let cache = Cache::new(
+            Some(temp.path().to_path_buf()),
+            true,
+            false,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
+        let outside = temp.path().join("outside-dir");
+        fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, temp.path().join("test")).unwrap();
+
+        assert!(cache.put_json("test", "key", &json!({"x": 1})).is_err());
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
     }
 
     #[test]

@@ -1,0 +1,5 @@
+# Conservative settings: these match rustfmt defaults for edition 2021 so
+# `cargo fmt --all -- --check` reflects source formatting, not config churn.
+edition = "2021"
+max_width = 100
+newline_style = "Unix"

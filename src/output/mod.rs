@@ -20,10 +20,10 @@ use crate::core::graph::{DependencyGraph, GraphStats, ProjectInfo};
 use crate::core::package::{DependencyType, Ecosystem, PackageNode, VulnerabilityCheckStatus};
 use crate::vulnerability::models::VulnerabilityFinding;
 
-/// Current JSON report schema version. v1.2 adds workspaces, reachability,
-/// configuration metadata and richer uncertainty details without removing
-/// v1.0 or v1.1 fields.
-pub const SCHEMA_VERSION: &str = "1.2";
+/// Current JSON report schema version. v1.3 adds reachability confidence,
+/// graph schema versioning and stricter uncertainty metadata without removing
+/// v1.0, v1.1 or v1.2 fields.
+pub const SCHEMA_VERSION: &str = "1.3";
 
 /// Tool identity included in every report.
 #[derive(Debug, Clone, Serialize)]
@@ -41,7 +41,7 @@ impl Default for ToolInfo {
         Self {
             name: "rcheck",
             version: env!("CARGO_PKG_VERSION"),
-            information_uri: "https://github.com/rcheck/rcheck",
+            information_uri: "https://github.com/dolukadehiterstut/rcheck",
         }
     }
 }
@@ -340,7 +340,7 @@ impl ReportData {
                     .or_default() += 1;
             }
         }
-        let unchecked_details = graph
+        let mut unchecked_details = graph
             .packages()
             .filter(|(_, node)| {
                 matches!(
@@ -358,6 +358,13 @@ impl ReportData {
                 note: node.vulnerability_note.clone().unwrap_or_default(),
             })
             .collect::<Vec<_>>();
+        // Node indices depend on insertion order. Sort this list so identical
+        // graphs produce byte-identical reports regardless of how nodes were
+        // inserted during resolution.
+        unchecked_details.sort_by(|a, b| {
+            a.id.cmp(&b.id)
+                .then_with(|| a.status.as_str().cmp(b.status.as_str()))
+        });
         Self {
             schema_version: SCHEMA_VERSION,
             tool: ToolInfo::default(),
@@ -418,14 +425,18 @@ impl ReportData {
 
     /// Attach vulnerability filters and prune finding lists accordingly.
     pub fn with_filters(mut self, filters: VulnerabilityFilter) -> Self {
+        // Use the stable package id rather than name/version. The same
+        // name@version can legitimately appear more than once (for example in
+        // separate npm workspaces) with different directness.
+        let directness = self
+            .packages
+            .iter()
+            .map(|package| (package.id.as_str(), package.node.direct))
+            .collect::<BTreeMap<_, _>>();
         self.vulnerabilities.retain(|finding| {
-            let direct = self
-                .packages
-                .iter()
-                .find(|package| {
-                    package.node.name == finding.package && package.node.version == finding.version
-                })
-                .map(|package| package.node.direct)
+            let direct = directness
+                .get(finding.package_id.as_str())
+                .copied()
                 .unwrap_or(false);
             filters.matches_fields(finding.finding.severity, direct)
         });

@@ -3,6 +3,71 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-11-30
+
+Security and correctness hardening release.
+
+### Added
+
+- Versioned report contracts: JSON schema `1.3` and graph payload schema `1.0`, with documented
+  additive compatibility rules in `docs/JSON_SCHEMA.md` and `docs/GRAPH_SCHEMA.md`.
+- Explicit reachability evidence confidence (`EvidenceConfidence`) exposed in JSON, HTML, SARIF
+  and graph payloads alongside status, evidence and caveats.
+- Deterministic seeded property tests for graph statistics, path traversal, report determinism
+  and OSV version-range semantics (`tests/properties.rs`); seeded malformed-input regressions for
+  manifests, lockfiles, OSV JSON, configuration and cache entries (`tests/fuzz_inputs.rs`); local
+  SARIF 2.1.0 structural and cross-format consistency checks (`tests/sarif_validation.rs`).
+- Optional libFuzzer harnesses in `fuzz/` for manifest parsing, OSV responses and cache entries,
+  kept out of the default suite.
+- Reproducible offline benchmark harness (`examples/benchmark.rs`) covering small/medium/large
+  lockfile graphs, report rendering, bounded path enumeration, injected OSV checks at different
+  concurrency limits and cache-heavy offline reads. Measured results and host details are in
+  `docs/PERFORMANCE.md`.
+- CI workflows for Linux/macOS/Windows, an opt-in live-test job, a dependency-audit workflow,
+  dependabot configuration and native multi-platform release artifacts with SHA-256 checksums.
+- Documentation: architecture, security model/threat model, JSON and graph schemas,
+  troubleshooting and performance evidence.
+
+### Changed
+
+- Report display filters now key on stable `package_id`; two packages with the same name and
+  version (for example in separate npm workspaces) can no longer be filtered incorrectly.
+- OSV version comparison uses a total order, so range evaluation and fixed-version sorting cannot
+  depend on input ordering. PEP 440 ordering and npm SemVer are kept distinct.
+- Advisory records with empty `affected`, unsupported or malformed ranges, GIT-only ranges or
+  unparseable events are uncertain rather than clean. A matched finding with an unevaluable range
+  keeps its finding but makes the scan incomplete.
+- Merging duplicate advisories preserves uncertainty from either record instead of upgrading the
+  merged finding to exact confidence; affected ranges are unioned.
+- HTTP redirects are followed only on the same HTTPS origin (same host and effective port, no
+  credentials), preventing manifest-driven or advisory-driven SSRF via redirects.
+- Cache reads, stats, clear and prune reject symlinked entries and symlinked namespaces; one entry
+  is capped at 96 MiB and temporary writes use `create_new`.
+- HTML graph exports no longer hide findings when a package's severity is `none`.
+- Incomplete scans are explicitly described in terminal output instead of implying a clean result.
+
+### Hardening
+
+- Full OSV responses are validated before cache insertion; malformed or empty advisory IDs mark
+  results uncertain instead of clean.
+- No failed, uncertain, unchecked or unresolved result is ever reported as clean or removed from
+  exit-status calculation by display/reachability/graph filters.
+- No new runtime dependencies were added in v0.4.0; fuzz harnesses live in a separate workspace.
+
+### Fixed
+
+- Stable filter identity for duplicate `name@version` packages.
+- `unchecked_details` are sorted by stable package id, so reports are byte-identical for identical
+  graphs regardless of node insertion order.
+- Duplicate advisory merges choose a deterministic primary id and sort/de-duplicate aliases, fixed
+  versions, affected ranges and references, so report bytes do not depend on OSV advisory order.
+- Python module-to-distribution mappings are normalized on both sides, so aliases such as
+  `rest_framework`, `pydantic_core` and `google.cloud.secretmanager` work during real scans rather
+  than only when the helper is called directly.
+- SARIF rule precision and result metadata for uncertain matches; reachability confidence is
+  present in all structured reports.
+- The graph payload carries a schema version and documents that filters are display-only.
+
 ## [0.3.0] - 2026-11-27
 
 Workspace & Reachability Intelligence.

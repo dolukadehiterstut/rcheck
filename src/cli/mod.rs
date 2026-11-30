@@ -385,7 +385,7 @@ pub struct CachePathArgs {
 pub enum ReportFormat {
     /// Plain terminal text.
     Terminal,
-    /// JSON schema 1.1.
+    /// Versioned JSON report (current schema in `docs/JSON_SCHEMA.md`).
     Json,
     /// Self-contained HTML.
     Html,

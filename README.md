@@ -1,16 +1,16 @@
 # RCheck
 
-RCheck v0.3.0 ("Workspace & Reachability Intelligence") is a static, cross-ecosystem dependency
-analyzer and vulnerability scanner for Python/PyPI and JavaScript/npm projects. It reads manifests
-and lockfiles, builds a dependency graph, checks exact versions against [OSV.dev](https://osv.dev/),
-and produces terminal, JSON, HTML and SARIF reports.
+RCheck v0.4.0 is a static, cross-ecosystem dependency analyzer and vulnerability scanner for
+Python/PyPI and JavaScript/npm projects. It reads manifests and lockfiles, builds a dependency
+graph, checks exact versions against [OSV.dev](https://osv.dev/), and produces terminal, JSON,
+HTML, SARIF and graph reports.
 
 Source repository: <https://github.com/dolukadehiterstut/rcheck.git>
 
-> **Graphs are not ready yet.** Graph exports (`rcheck graph`) and the inline graph in HTML
-> reports are provisional: useful for a quick visual inspection, but not a stable interface.
-> Layout, filters and DOT/HTML output may still change. Use JSON, SARIF or terminal output for
-> automation.
+> **Stability boundary.** JSON report schema `1.3` and graph payload schema `1.0` are versioned
+> additive interfaces. Graph *layout* and the interactive HTML/DOT presentation are not stable
+> APIs; use the documented payload fields for automation. Triage heuristics (risk scores,
+> priority tiers and static reachability) are evidence aids, not exploitability proofs.
 
 RCheck is deliberately conservative:
 
@@ -119,16 +119,17 @@ rcheck imports .
 
 ### Graphs
 
-Graph features are **not ready yet**. You can try them for visual exploration:
+Graph exports use versioned payload schema `1.0`:
 
 ```sh
 rcheck graph . --format html --output graph.html
 rcheck graph . --format dot --output graph.dot
 ```
 
-However, graph output is not considered stable enough for pipelines or long-lived documentation.
-If a graph looks wrong, trust the JSON/terminal report instead. The generated HTML is
-self-contained and does not load external assets.
+Node and edge fields, status/reachability filters and the display-only filter contract are
+documented in [docs/GRAPH_SCHEMA.md](docs/GRAPH_SCHEMA.md). Filters never alter findings or exit
+codes. The generated HTML is self-contained and does not load external assets; visual layout and
+styling may still change between releases.
 
 ---
 
@@ -193,10 +194,13 @@ depth 12.
 | `declared_only` | Declared in a manifest, but no static import evidence was found. |
 | `unknown` | No static evidence was available. |
 
-Each assessment records deterministic evidence and a caveat. Reachability adds a rank penalty and
-rationale to triage priorities, but never removes a finding or changes an exit code. It is a
-heuristic: a missing import does not prove that a dependency is unused, and dynamic imports or
-native extension loading may be invisible.
+Each assessment records deterministic evidence, a caveat and an evidence-confidence label so
+consumers can distinguish strong signals from inference. Python relative imports, aliases, literal
+dynamic imports and several package/module mappings are recognized; JavaScript/TypeScript ESM,
+CommonJS, static dynamic imports, TS aliases and local `#` imports are recognized. Reachability
+adds a rank penalty and rationale to triage priorities, but never removes a finding or changes an
+exit code. It is a heuristic: a missing import does not prove that a dependency is unused, and
+dynamic imports or native extension loading may be invisible.
 
 ### In-flight request coalescing
 
@@ -275,9 +279,9 @@ All fields are optional. Base URLs can also be set with `RCHECK_PYPI_BASE`, `RCH
 | Format | Notes |
 | --- | --- |
 | Terminal | Human-readable summary, findings, dependency paths, risk and outdated sections. Reachability details are available in structured formats and graphs. |
-| JSON | Schema `1.2`, backward compatible with v1.0 and v1.1 fields. Includes project/workspace metadata, statistics, packages, edges, findings with `check_status`/`check_note`, unresolved dependencies, API errors, conflicts, completeness reasons, resolution/classification summaries, heuristic `risk_intelligence`, prioritized vulnerabilities, `unchecked_details`, optional `reachability` and `configuration`, applied display filters and optional `outdated` results. |
+| JSON | Schema `1.3`, backward compatible with v1.0–v1.2 fields. Includes project/workspace metadata, statistics, packages, edges, findings with `check_status`/`check_note`, unresolved dependencies, API errors, conflicts, completeness reasons, resolution/classification summaries, heuristic `risk_intelligence`, prioritized vulnerabilities, `unchecked_details`, optional `reachability` (with evidence confidence) and `configuration`, applied display filters and optional `outdated` results. See [docs/JSON_SCHEMA.md](docs/JSON_SCHEMA.md). |
 | HTML | Single self-contained report with inline CSS/JavaScript and an inline SVG graph capped at roughly 120 nodes. Includes check/confidence columns, structured unchecked packages, reachability evidence and configuration/workspace metadata. |
-| SARIF | SARIF 2.1.0 with rules, results, logical package locations, dependency paths and `security-severity`. Run properties carry resolution/risk summaries, check status counts, priorities, uncertainty details, reachability, configuration and optional outdated results. |
+| SARIF | SARIF 2.1.0 with rules, results, logical package locations, dependency paths and `security-severity`. Run properties carry resolution/risk summaries, check status counts, priorities, uncertainty details, reachability (including confidence), configuration and optional outdated results. Structural tests cover the locally checkable SARIF 2.1.0 constraints; run an external validator as described in [tests/sarif_validation.rs](tests/sarif_validation.rs). |
 
 Render reports explicitly:
 
@@ -303,7 +307,7 @@ Display filters, graph filters and reachability do not affect this calculation. 
 (`none`) disables finding-based failure. `imports` and `cache` return `0` on success; `outdated`
 returns `3` when the underlying scan is incomplete.
 
-### Graph exports are not ready yet
+### Graph export options
 
 `rcheck graph` supports:
 
@@ -315,18 +319,20 @@ returns `3` when the underlying scan is incomplete.
 | `--filter-reachability STATUS` | Keep `all`, `observed`, `dependency-path`, `declared-only` or `unknown`. Requires `--reachability` for meaningful filtering. |
 | `--hide-clean` | Hide nodes with a definitive clean vulnerability check. |
 
-These filters are display-only. Graph output is provisional and may change; do not treat graph
-HTML or DOT as a stable API. Both buffer/export the full graph, while the inline report SVG is
-capped at roughly 120 nodes for readability.
+These filters are display-only and never alter exit status. The serialized payload is versioned
+(`1.0`) with additive compatibility; visual layout is not a stable API. Both exports buffer the
+full graph, while the inline report SVG is capped at roughly 120 nodes for readability.
 
 ### Caching, offline mode and endpoints
 
 Responses are cached in the platform cache directory under `rcheck/` unless `--no-cache` is set.
 The cache entry format is version 2; obsolete and corrupt entries are ignored and removed, and
-expired entries can be removed with `cache prune`. `--offline` accepts stale cache entries but
-refuses all network requests. With `--no-cache`, offline lookups that are not cached fail
-immediately instead of returning an empty result. `cache info`, `cache clear` and `cache prune`
-accept `--cache-dir` and `--json`.
+expired entries can be removed with `cache prune`. Entries larger than 96 MiB, symlinked entries
+and symlinked namespaces are rejected. `--offline` accepts stale cache entries but refuses all
+network requests. With `--no-cache`, offline lookups that are not cached fail immediately instead
+of returning an empty result. `cache info`, `cache clear` and `cache prune` accept `--cache-dir`
+and `--json`. The cache is a performance optimization, not a security boundary; see
+[docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md).
 
 Default endpoints:
 
@@ -335,8 +341,9 @@ Default endpoints:
 - OSV query API: `https://api.osv.dev`
 
 They may be overridden in `rcheck.toml` or with `RCHECK_PYPI_BASE`, `RCHECK_NPM_BASE` and
-`RCHECK_OSV_BASE`, but every override must still be an HTTPS URL. This prevents manifest contents
-from redirecting requests to attacker-controlled hosts.
+`RCHECK_OSV_BASE`, but every override must still be an HTTPS URL. Redirects are followed only when
+they stay on the same HTTPS origin (host and effective port, no credentials). URLs found inside
+manifests, lockfiles or advisories are never fetched.
 
 ### Reference: shared flags
 
@@ -394,9 +401,12 @@ does not perform OSV checks or use severity thresholds. `imports` accepts the pa
   `vulnerability_status`; uncertainty is still reported in finding metadata and makes the scan
   incomplete.
 - Coalescing only deduplicates overlapping in-flight requests; it is not a persistent cache.
-- The static HTML report graph is capped at roughly 120 nodes. Graph exports are provisional and
-  not ready yet.
-- Risk findings are heuristics, not exploitability scores.
+- The static HTML report graph is capped at roughly 120 nodes; full graph exports are available
+  separately, and their serialized payload is versioned while visual layout is not.
+- Risk findings, priority tiers and reachability evidence are heuristics, not exploitability
+  scores.
+- Performance figures in [docs/PERFORMANCE.md](docs/PERFORMANCE.md) come from one machine and
+  synthetic lockfile chains; no performance targets are guaranteed.
 - Outdated analysis is registry-version information only, not a security or compatibility verdict.
 - Python source distributions that require building metadata are not installed or built.
 - OSV matching is exact for parsed ecosystem ranges; advisory data with unevaluable ranges is
@@ -413,22 +423,35 @@ cargo build --release
 ```
 
 The default suite is offline and deterministic: fixture projects and injected registry/OSV clients
-cover every feature. Live registry and OSV smoke tests are separate and ignored by default:
+cover every feature. It also includes seeded property tests (`tests/properties.rs`), fuzz-style
+malformed-input regressions (`tests/fuzz_inputs.rs`) and local SARIF structural checks
+(`tests/sarif_validation.rs`). Optional libFuzzer harnesses live in `fuzz/` and are not part of
+the default suite. Live registry and OSV smoke tests are separate and ignored by default:
 
 ```sh
 cargo test --test live -- --ignored
 ```
 
-### Roadmap
+Reproducible offline benchmarks and the measured results are in
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md):
 
-Planned v0.4 work grounded in current limitations:
+```sh
+cargo run --release --example benchmark
+```
 
-- richer JavaScript/TypeScript static call-graph evidence and framework-aware reachability,
+### Documentation and planned work
+
+- [Architecture](docs/ARCHITECTURE.md), [security model](docs/SECURITY_MODEL.md),
+  [JSON schema](docs/JSON_SCHEMA.md), [graph schema](docs/GRAPH_SCHEMA.md),
+  [troubleshooting](docs/TROUBLESHOOTING.md) and [performance evidence](docs/PERFORMANCE.md).
+
+Planned work grounded in current limitations (not shipped in v0.4.0):
+
+- richer JavaScript/TypeScript call-graph evidence and framework-aware reachability,
 - per-workspace lockfile linking and more precise local link resolution,
 - profile exports/imports and machine-readable configuration summaries,
 - SARIF baselines and richer uncertainty/prediction metadata,
-- optional structured evidence for dynamic imports and native extension loading,
-- stabilizing graph exports before treating them as a supported interface.
+- optional structured evidence for dynamic imports and native extension loading.
 
 ## License
 

@@ -41,6 +41,31 @@ impl ReachabilityStatus {
     }
 }
 
+/// Confidence in a reachability assessment. This is evidence strength, not a
+/// probability that a vulnerable code path is exploitable.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceConfidence {
+    /// Direct static import or call-site evidence.
+    High,
+    /// Reached through a dependency edge from direct evidence.
+    Medium,
+    /// Declared or unknown; no static evidence.
+    #[default]
+    Low,
+}
+
+impl EvidenceConfidence {
+    /// Stable identifier.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Medium => "medium",
+            Self::Low => "low",
+        }
+    }
+}
+
 /// Kind of static evidence supporting a reachability assessment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -92,6 +117,9 @@ pub struct PackageReachability {
     pub depth: usize,
     /// Evidence strength.
     pub status: ReachabilityStatus,
+    /// Confidence in the assessment (evidence strength, not exploitability).
+    #[serde(default)]
+    pub confidence: EvidenceConfidence,
     /// Supporting static evidence.
     pub evidence: Vec<ReachabilityEvidence>,
     /// Caveat attached to this assessment.
@@ -129,17 +157,15 @@ pub fn analyze(graph: &DependencyGraph) -> ReachabilityAnalysis {
     let source = graph.source_analysis.as_ref();
     let mut imported: BTreeMap<(Ecosystem, String), Vec<&ImportFinding>> = BTreeMap::new();
     if let Some(analysis) = source {
-        for findings in [&analysis.python, &analysis.npm] {
+        for (ecosystem, findings) in [
+            (Ecosystem::PyPI, &analysis.python),
+            (Ecosystem::Npm, &analysis.npm),
+        ] {
             for finding in &findings.imports {
                 if finding.classification != crate::analysis::source::ImportClassification::Declared
                 {
                     continue;
                 }
-                let ecosystem = if std::ptr::eq(findings, &analysis.python) {
-                    Ecosystem::PyPI
-                } else {
-                    Ecosystem::Npm
-                };
                 let name = finding
                     .declared_package
                     .as_deref()
@@ -171,21 +197,24 @@ pub fn analyze(graph: &DependencyGraph) -> ReachabilityAnalysis {
             }
             seeds.push_back(index);
         }
-        let (status, note) = if evidence.is_empty() {
+        let (status, confidence, note) = if evidence.is_empty() {
             if node.direct {
                 (
                     ReachabilityStatus::DeclaredOnly,
+                    EvidenceConfidence::Low,
                     "declared in a manifest; no static import was detected".to_string(),
                 )
             } else {
                 (
                     ReachabilityStatus::Unknown,
+                    EvidenceConfidence::Low,
                     "no static import evidence was available".to_string(),
                 )
             }
         } else {
             (
                 ReachabilityStatus::Observed,
+                EvidenceConfidence::High,
                 "static source evidence names this package".to_string(),
             )
         };
@@ -199,6 +228,7 @@ pub fn analyze(graph: &DependencyGraph) -> ReachabilityAnalysis {
                 direct: node.direct,
                 depth: graph.shortest_path(index).len().saturating_sub(1),
                 status,
+                confidence,
                 evidence,
                 note,
             },
@@ -230,6 +260,7 @@ pub fn analyze(graph: &DependencyGraph) -> ReachabilityAnalysis {
                         direct: node.direct,
                         depth: graph.shortest_path(child).len().saturating_sub(1),
                         status: ReachabilityStatus::Unknown,
+                        confidence: EvidenceConfidence::Low,
                         evidence: Vec::new(),
                         note: String::new(),
                     });
@@ -239,6 +270,7 @@ pub fn analyze(graph: &DependencyGraph) -> ReachabilityAnalysis {
                 detail: format!("dependency edge from statically observed '{parent_name}'"),
             });
             assessment.status = ReachabilityStatus::DependencyPath;
+            assessment.confidence = EvidenceConfidence::Medium;
             assessment.note =
                 "reachable through a dependency path from statically observed source evidence"
                     .to_string();

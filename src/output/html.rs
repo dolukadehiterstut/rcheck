@@ -405,7 +405,7 @@ footer {{ margin-top:28px; color:var(--muted); font-size:.8rem; }}
             reachability.summary.declared_only,
             reachability.summary.unknown
         );
-        let _ = writeln!(html, "<div class=\"panel\"><table><thead><tr><th>Package</th><th>Status</th><th>Evidence</th><th>Note</th></tr></thead><tbody>");
+        let _ = writeln!(html, "<div class=\"panel\"><table><thead><tr><th>Package</th><th>Status</th><th>Confidence</th><th>Evidence</th><th>Note</th></tr></thead><tbody>");
         for assessment in reachability.packages.values() {
             let evidence = assessment
                 .evidence
@@ -415,9 +415,10 @@ footer {{ margin-top:28px; color:var(--muted); font-size:.8rem; }}
                 .join(" · ");
             let _ = writeln!(
                 html,
-                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                 escape(&assessment.name),
                 escape(assessment.status.as_str()),
+                escape(assessment.confidence.as_str()),
                 escape(&evidence),
                 escape(&assessment.note)
             );

@@ -1,11 +1,11 @@
 [package]
 name = "rcheck"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Rust-based cross-ecosystem dependency analyzer and vulnerability scanner"
 license = "MIT"
-repository = "https://github.com/rcheck/rcheck"
+repository = "https://github.com/dolukadehiterstut/rcheck"
 keywords = ["security", "dependencies", "vulnerability", "osv", "supply-chain"]
 categories = ["command-line-utilities", "development-tools"]
 
